@@ -11,7 +11,7 @@ from readability import Document
 from sqlalchemy.orm import Session
 
 from app.core.config import settings as env_config
-from app.core.imap import send_client_id
+from app.core.imap import quote_mailbox, send_client_id
 from app.core.logging import get_logger
 from app.crud.entries import create_entry, get_entry_by_message_id
 from app.crud.newsletters import create_newsletter, get_newsletters
@@ -46,7 +46,7 @@ def _connect_to_imap(
         mail = imaplib.IMAP4_SSL(settings.imap_server)
         mail.login(settings.imap_username, settings.imap_password)
         send_client_id(mail)
-        status, messages = mail.select(search_folder)
+        status, messages = mail.select(quote_mailbox(search_folder))
         if status != "OK":
             logger.error(
                 f"Failed to select mailbox: {search_folder}, status: {status}, messages: {messages}"
@@ -226,7 +226,7 @@ def _process_single_email(
         return
 
     msg = email.message_from_bytes(data[0][1])
-    sender = _extract_sender(msg)
+    sender = _extract_sender(msg).lower()
     message_id = msg.get("Message-ID")
 
     if not message_id:
@@ -287,7 +287,7 @@ def _process_single_email(
     move_folder = newsletter.move_to_folder or settings.move_to_folder
     if move_folder:
         logger.debug(f"Moving email with uid={uid} to {move_folder}")
-        status, _ = mail.uid("COPY", uid, move_folder)
+        status, _ = mail.uid("COPY", uid, quote_mailbox(move_folder))
         if status != "OK":
             # Without this guard a failed copy still flags the message as
             # deleted, and the expunge that follows destroys it with no copy
@@ -327,7 +327,9 @@ def process_emails(db: Session) -> None:
             f"Processing folder '{search_folder}' for {len(newsletters_in_folder)} newsletters."
         )
         sender_map = {
-            sender.email: nl for nl in newsletters_in_folder for sender in nl.senders
+            sender.email.lower(): nl
+            for nl in newsletters_in_folder
+            for sender in nl.senders
         }
 
         mail = _connect_to_imap(settings, search_folder)

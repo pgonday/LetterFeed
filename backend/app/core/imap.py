@@ -1,4 +1,6 @@
 import imaplib
+import re
+from collections.abc import Iterable
 
 from app.core.logging import get_logger
 
@@ -7,8 +9,39 @@ from app.core.logging import get_logger
 logger = get_logger(__name__)
 
 
+def _normalize_capabilities(capabilities: Iterable[str | bytes]) -> set[str]:
+    return {
+        capability.decode("ascii", "ignore").upper()
+        if isinstance(capability, bytes)
+        else str(capability).upper()
+        for capability in capabilities
+    }
+
+
+def _advertises_id(mail: imaplib.IMAP4_SSL) -> bool:
+    """Check for RFC 2971 ID support, re-querying after login if needed.
+
+    imaplib caches the capabilities sent before authentication; some servers
+    only advertise ID once logged in.
+    """
+    if "ID" in _normalize_capabilities(mail.capabilities):
+        return True
+    try:
+        typ, data = mail.capability()
+    except Exception as e:
+        logger.debug(f"Failed to refresh IMAP capabilities: {e}")
+        return False
+    if typ != "OK" or not data or not data[0]:
+        return False
+    return "ID" in _normalize_capabilities(data[0].split())
+
+
 def send_client_id(mail: imaplib.IMAP4_SSL) -> None:
     """Send IMAP client identity for providers that require RFC 2971 ID."""
+    if not _advertises_id(mail):
+        logger.debug("IMAP server does not advertise RFC 2971 ID, skipping")
+        return
+
     imaplib.Commands.setdefault("ID", ("AUTH", "SELECTED"))
     try:
         mail._simple_command(
@@ -53,3 +86,19 @@ def get_folders(server, username, password):
     except Exception as e:
         logger.error(f"Error fetching IMAP folders: {e}")
         return []
+
+
+_NEEDS_QUOTING = re.compile(r'[\x00-\x1f\x7f (){%*"\\\]]')
+
+
+def quote_mailbox(name: str) -> str:
+    """Quote a mailbox name for IMAP commands when it contains special characters.
+
+    Older Python 3.13 releases send mailbox arguments verbatim, so names with
+    spaces break SELECT/COPY. Newer releases quote them but pass through
+    arguments that are already quoted, so this is safe on both.
+    """
+    if name and not _NEEDS_QUOTING.search(name):
+        return name
+    escaped = name.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
