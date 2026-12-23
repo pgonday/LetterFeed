@@ -12,8 +12,9 @@ services:
   frontend:
     image: ghcr.io/leonmuscoden/letterfeed-frontend:latest
     restart: unless-stopped
-    env_file:
-      - .env
+    # Published: it only needs this, not the secrets of the backend.
+    environment:
+      LETTERFEED_BACKEND_URL: ${LETTERFEED_BACKEND_URL:-http://backend:8000}
     ports:
       - "3000:3000"
     depends_on:

@@ -8,7 +8,7 @@
 ## Model
 
 - Deleting a newsletter deletes its senders and entries.
-- `settings` holds a single row, created at startup from the environment.
+- `settings` holds a single row, created at startup from the environment, except the mailbox password: when the environment sets it, no copy is stored, and an existing one is removed at startup. One typed in the UI is stored in clear text.
 
 ## Conventions
 

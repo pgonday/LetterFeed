@@ -31,12 +31,19 @@ def create_initial_settings(db: Session):
             )
         if "auth_password" in env_data_for_db:
             del env_data_for_db["auth_password"]
+        # Read from the environment each time: no copy to leak with the database.
+        env_data_for_db.pop("imap_password", None)
 
         db_settings = SettingsModel(**env_data_for_db)
         db.add(db_settings)
         db.commit()
         db.refresh(db_settings)
         logger.info("Default settings created from environment variables.")
+    elif env_settings.imap_password and db_settings.imap_password:
+        # Earlier versions stored a copy.
+        db_settings.imap_password = None
+        db.commit()
+        logger.info("Removed the stored IMAP password, set by the environment.")
 
 
 def get_settings(db: Session, with_password: bool = False) -> SettingsSchema:
