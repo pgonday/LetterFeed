@@ -33,6 +33,16 @@ def get_newsletter_by_slug(db: Session, slug: str):
     return db.query(Newsletter).filter(Newsletter.slug == slug).first()
 
 
+def get_newsletter_by_sender(db: Session, email: str):
+    """Retrieve the newsletter owning a sender address, whatever its case."""
+    return (
+        db.query(Newsletter)
+        .join(Sender)
+        .filter(func.lower(Sender.email) == email.lower())
+        .first()
+    )
+
+
 def get_newsletters(db: Session, skip: int = 0, limit: int | None = None):
     """Retrieve a list of newsletters."""
     logger.debug(f"Querying for newsletters with skip={skip}, limit={limit}")
@@ -71,9 +81,8 @@ def create_newsletter(db: Session, newsletter: NewsletterCreate):
         move_to_folder=newsletter.move_to_folder,
     )
     db.add(db_newsletter)
-    db.commit()
-    db.refresh(db_newsletter)
 
+    # Committed with its senders: a refused one must not leave it without any.
     for email in newsletter.sender_emails:
         db_sender = Sender(id=generate(), email=email, newsletter_id=db_newsletter.id)
         db.add(db_sender)

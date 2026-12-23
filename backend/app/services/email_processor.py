@@ -1,7 +1,8 @@
 import email
 import imaplib
-import quopri
 import re
+from datetime import datetime
+from email.errors import HeaderParseError
 from email.header import decode_header, make_header
 from email.message import Message
 
@@ -14,7 +15,11 @@ from app.core.config import settings as env_config
 from app.core.imap import open_connection, quote_mailbox, send_client_id
 from app.core.logging import get_logger
 from app.crud.entries import create_entry, get_entry_by_message_id
-from app.crud.newsletters import create_newsletter, get_newsletters
+from app.crud.newsletters import (
+    create_newsletter,
+    get_newsletter_by_sender,
+    get_newsletters,
+)
 from app.crud.settings import get_settings
 from app.models.newsletters import Newsletter
 from app.schemas.entries import EntryCreate
@@ -105,17 +110,10 @@ def _get_email_body(msg: Message) -> str:
 
 
 def _extract_and_clean_html(raw_html_content: str) -> dict[str, str]:
-    """Decode, extract, and sanitize newsletter HTML."""
-    try:
-        decoded_bytes = quopri.decodestring(raw_html_content.encode("utf-8"))
-        clean_html_str = decoded_bytes.decode("utf-8", "ignore")
-    except Exception:
-        # If quopri fails, assume it's already decoded.
-        clean_html_str = raw_html_content
-
+    """Extract and sanitize newsletter HTML, already decoded by _get_email_body."""
     # Remove NULL bytes and other control characters that can cause lxml to fail.
     # We keep tab (\x09), newline (\x0a), and carriage return (\x0d)
-    clean_html_str = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", clean_html_str)
+    clean_html_str = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", raw_html_content)
 
     doc = Document(clean_html_str)
     extracted_body = doc.summary(html_partial=True)
@@ -156,6 +154,25 @@ def _extract_and_clean_html(raw_html_content: str) -> dict[str, str]:
     return {"title": title, "body": cleaned_body}
 
 
+def _decode_header(raw) -> str:
+    """Decode a header, falling back to its raw text when it is malformed."""
+    if raw is None:
+        return ""
+    try:
+        return str(make_header(decode_header(raw)))
+    except (HeaderParseError, LookupError, ValueError):
+        return str(raw)
+
+
+def _parse_date(raw: str | None) -> datetime | None:
+    """Parse a Date header, treating an unreadable one as absent."""
+    try:
+        return email.utils.parsedate_to_datetime(raw) if raw else None
+    except ValueError:
+        logger.warning(f"Ignoring unreadable date {raw!r}")
+        return None
+
+
 def _extract_sender(msg: Message) -> str:
     """Extract the sender address of an email.
 
@@ -171,8 +188,7 @@ def _extract_sender(msg: Message) -> str:
     if env_config.sender_header:
         raw = msg.get(env_config.sender_header)
         if raw:
-            decoded = str(make_header(decode_header(raw)))
-            address = email.utils.parseaddr(decoded)[1]
+            address = email.utils.parseaddr(_decode_header(raw))[1]
             # parseaddr is lenient and returns the first token of any garbage it
             # is handed, so require something that at least looks like an address.
             if "@" in address:
@@ -181,7 +197,7 @@ def _extract_sender(msg: Message) -> str:
                 f"Header '{env_config.sender_header}' holds no usable address "
                 f"({raw!r}), falling back to 'From'."
             )
-    return email.utils.parseaddr(msg["From"])[1]
+    return email.utils.parseaddr(str(msg.get("From", "")))[1]
 
 
 def _clean_display_name(name: str) -> str:
@@ -197,17 +213,17 @@ def _auto_add_newsletter(
     db: Session,
     sender: str,
     msg: Message,
-    settings: Settings,
+    search_folder: str | None,
 ) -> Newsletter:
     """Automatically add a new newsletter."""
     logger.info(f"Auto-adding new newsletter for sender: {sender}")
-    # Decode the 'From' header to handle non-ASCII characters in the sender's name
-    from_header = str(make_header(decode_header(msg.get("From", ""))))
-    display_name = email.utils.parseaddr(from_header)[0]
+    # Decoded after parsing: a comma inside an encoded name would split the address.
+    display_name = _decode_header(email.utils.parseaddr(str(msg.get("From", "")))[0])
     newsletter_name = _clean_display_name(display_name) if display_name else sender
     new_newsletter_schema = NewsletterCreate(
         name=newsletter_name,
         sender_emails=[sender],
+        search_folder=search_folder,
     )
     return create_newsletter(db, new_newsletter_schema)
 
@@ -218,8 +234,12 @@ def _process_single_email(
     db: Session,
     sender_map: dict[str, Newsletter],
     settings: Settings,
+    search_folder: str | None = None,
 ) -> None:
-    """Process a single email message, addressed by UID."""
+    """Process a single email message, addressed by UID.
+
+    search_folder is the folder being read, or None for the default one.
+    """
     status, data = mail.uid("FETCH", uid, "(BODY.PEEK[])")
     if status != "OK" or not data or data[0] is None:
         logger.warning(f"Failed to fetch email with uid={uid}")
@@ -243,16 +263,18 @@ def _process_single_email(
 
     newsletter = sender_map.get(sender)
     if not newsletter and settings.auto_add_new_senders:
-        newsletter = _auto_add_newsletter(db, sender, msg, settings)
+        if get_newsletter_by_sender(db, sender):
+            logger.info(f"{sender} belongs to a newsletter read elsewhere, skipping.")
+            return
+        newsletter = _auto_add_newsletter(db, sender, msg, search_folder)
         sender_map[sender] = newsletter
 
     if not newsletter:
         return
 
-    subject = str(make_header(decode_header(msg["Subject"])))
+    subject = _decode_header(msg["Subject"])
     body = _get_email_body(msg)
-    date_str = msg["Date"]
-    received_at = email.utils.parsedate_to_datetime(date_str) if date_str else None
+    received_at = _parse_date(msg["Date"])
 
     if newsletter.extract_content:
         try:
@@ -344,8 +366,24 @@ def process_emails(db: Session) -> None:
             logger.info(
                 f"Found {len(email_ids)} unseen emails in folder '{search_folder}'."
             )
+            new_newsletter_folder = (
+                search_folder if search_folder != settings.search_folder else None
+            )
             for uid in email_ids:
-                _process_single_email(uid, mail, db, sender_map, settings)
+                try:
+                    _process_single_email(
+                        uid, mail, db, sender_map, settings, new_newsletter_folder
+                    )
+                except (imaplib.IMAP4.abort, OSError):
+                    # The connection is lost: the next emails would fail too.
+                    raise
+                except Exception as e:
+                    db.rollback()
+                    logger.error(
+                        f"Skipping email with uid={uid} in folder "
+                        f"'{search_folder}': {e}",
+                        exc_info=True,
+                    )
 
             # Expunge logic needs to be carefully considered.
             # If any newsletter in this folder group has a move_to_folder, we expunge.
@@ -364,6 +402,9 @@ def process_emails(db: Session) -> None:
                 exc_info=True,
             )
         finally:
-            mail.logout()
+            try:
+                mail.logout()
+            except (imaplib.IMAP4.error, OSError) as e:
+                logger.warning(f"Failed to close the IMAP connection: {e}")
 
     logger.info("Email processing finished successfully.")

@@ -1,12 +1,15 @@
 import imaplib
+import quopri
 from email.message import Message
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from bs4 import BeautifulSoup
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.crud.entries import get_entries_by_newsletter
+from app.crud.entries import get_all_entries, get_entries_by_newsletter
 from app.crud.newsletters import create_newsletter, get_newsletters
 from app.crud.settings import create_or_update_settings
 from app.models.newsletters import Newsletter
@@ -410,3 +413,209 @@ def test_process_emails_matches_sender_case_insensitively(
 
     assert len(get_newsletters(db_session)) == 1
     assert len(get_entries_by_newsletter(db_session, newsletter.id)) == 1
+
+
+class FakeMailbox:
+    """Stand in for IMAP4_SSL, holding raw messages by folder.
+
+    A message given as an exception is raised when it is fetched.
+    """
+
+    def __init__(self, folders: dict[str, list[bytes | Exception]]):
+        """Hold the messages of each folder."""
+        self.folders = folders
+        self.capabilities = ()
+        self.selected = ""
+        self.broken = False
+        self.commands: list[tuple] = []
+
+    def login(self, *args):
+        """Start a new session."""
+        self.broken = False
+
+    def capability(self):
+        """Advertise nothing."""
+        return ("OK", [b""])
+
+    def select(self, folder):
+        """Open a folder."""
+        self.selected = folder
+        return ("OK", [b"1"])
+
+    def expunge(self):
+        """Accept the command."""
+
+    def logout(self):
+        """Fail like imaplib does once the connection is lost."""
+        if self.broken:
+            raise imaplib.IMAP4.abort("socket error: EOF")
+
+    def uid(self, command, *args):
+        """Answer the commands used by the processor."""
+        self.commands.append((self.selected, command, *args))
+        messages = self.folders.get(self.selected, [])
+        if command == "SEARCH":
+            uids = " ".join(str(i) for i in range(len(messages)))
+            return ("OK", [uids.encode()])
+        if command == "FETCH":
+            message = messages[int(args[0])]
+            if isinstance(message, Exception):
+                self.broken = True
+                raise message
+            return ("OK", [(b"1 (BODY[])", message)])
+        return ("OK", [b""])
+
+
+def _raw(message_id: str, sender="news@example.com", headers="", body="<p>Hi</p>"):
+    return (f"From: {sender}\nMessage-ID: <{message_id}>\n{headers}\n{body}").encode()
+
+
+def _process(db_session: Session, folders: dict, auto_add: bool = False):
+    """Run the processing on a fake mailbox whose default folder is INBOX."""
+    create_or_update_settings(
+        db_session,
+        SettingsCreate(
+            imap_server="imap.test.com",
+            imap_username="test",
+            imap_password="password",
+            auto_add_new_senders=auto_add,
+        ),
+    )
+    mailbox = FakeMailbox(folders)
+    with patch("app.services.email_processor.imaplib.IMAP4_SSL", return_value=mailbox):
+        process_emails(db_session)
+    return mailbox
+
+
+def _newsletter(db_session: Session, sender="news@example.com", **extra):
+    return create_newsletter(
+        db_session, NewsletterCreate(name="News", sender_emails=[sender], **extra)
+    )
+
+
+@pytest.mark.parametrize(
+    ("headers", "subject"),
+    [
+        ("", ""),
+        ("Subject: =?nope?q?x?=\n", "=?nope?q?x?="),
+        ("Subject: =?utf-8?b?a?=\n", "=?utf-8?b?a?="),
+        ("Subject: Hello\nDate: garbage\n", "Hello"),
+    ],
+)
+def test_malformed_headers_do_not_lose_the_email(
+    db_session: Session, headers: str, subject: str
+):
+    """The email is stored with what can be read, and so is the next one."""
+    _newsletter(db_session)
+
+    _process(
+        db_session,
+        {"INBOX": [_raw("bad", headers=headers), _raw("ok", headers="Subject: Ok\n")]},
+    )
+
+    entries = {e.message_id: e for e in get_all_entries(db_session)}
+    assert set(entries) == {"<bad>", "<ok>"}
+    assert entries["<bad>"].subject == subject
+    assert entries["<bad>"].received_at is not None
+
+
+def test_an_email_that_cannot_be_stored_does_not_block_the_next(db_session: Session):
+    """An address over 64 octets before the @ is refused by the schema."""
+    _process(
+        db_session,
+        {"INBOX": [_raw("bad", sender=f"{'a' * 70}@example.com"), _raw("ok")]},
+        auto_add=True,
+    )
+
+    assert [e.message_id for e in get_all_entries(db_session)] == ["<ok>"]
+
+
+def test_a_lost_connection_only_stops_its_folder(db_session: Session):
+    """The other folders are still processed, even when logout fails too."""
+    for folder in ("First", "Second"):
+        _newsletter(
+            db_session, sender=f"{folder}@example.com".lower(), search_folder=folder
+        )
+    lost = imaplib.IMAP4.abort("connection reset")
+
+    mailbox = _process(
+        db_session,
+        {
+            "First": [lost, _raw("skipped", sender="first@example.com")],
+            "Second": [lost, _raw("skipped", sender="second@example.com")],
+        },
+    )
+
+    fetched = [c[0] for c in mailbox.commands if c[1] == "FETCH"]
+    assert sorted(fetched) == ["First", "Second"]
+
+
+def test_auto_add_reads_an_encoded_name_holding_a_comma(db_session: Session):
+    """Decoding before parsing would split the name and lose the address."""
+    _process(
+        db_session,
+        {"INBOX": [_raw("a", sender="=?utf-8?q?Doe=2C_John?= <john@example.com>")]},
+        auto_add=True,
+    )
+
+    (newsletter,) = get_newsletters(db_session)
+    assert newsletter.name == "Doe, John"
+    assert newsletter.senders[0].email == "john@example.com"
+
+
+def test_auto_add_ignores_a_sender_read_from_another_folder(db_session: Session):
+    """Its newsletter says where to read it, so its other emails are left alone."""
+    _newsletter(db_session, sender="News@example.com", search_folder="Other")
+
+    mailbox = _process(
+        db_session,
+        {"INBOX": [_raw("known"), _raw("new", sender="new@example.com")]},
+        auto_add=True,
+    )
+
+    assert len(get_newsletters(db_session)) == 2
+    assert [e.message_id for e in get_all_entries(db_session)] == ["<new>"]
+    assert not [c for c in mailbox.commands if c[1:3] == ("STORE", b"0")]
+
+
+def test_auto_add_keeps_the_folder_the_sender_was_found_in(db_session: Session):
+    """Otherwise the next run would look for it in the default folder."""
+    _newsletter(db_session, search_folder="Other")
+    emails = [_raw("one", sender="new@example.com")]
+    _process(db_session, {"Other": emails}, auto_add=True)
+
+    emails.append(_raw("two", sender="new@example.com"))
+    _process(db_session, {"Other": emails}, auto_add=True)
+
+    assert len(get_newsletters(db_session)) == 2
+    added = next(n for n in get_newsletters(db_session) if n.name != "News")
+    assert added.search_folder == "Other"
+    assert len(get_entries_by_newsletter(db_session, added.id)) == 2
+
+
+def test_a_failed_creation_leaves_no_newsletter(db_session: Session):
+    """The newsletter and its senders are saved together or not at all."""
+    _newsletter(db_session)
+
+    with pytest.raises(IntegrityError):
+        _newsletter(db_session)
+    db_session.rollback()
+
+    assert len(get_newsletters(db_session)) == 1
+
+
+@pytest.mark.parametrize("encoded", [False, True])
+def test_content_extraction_keeps_links_intact(db_session: Session, encoded: bool):
+    """The body is decoded once: a second pass reads '=42' as an escape."""
+    _newsletter(db_session, extract_content=True)
+    link = "https://example.com/read?id=42&u=abc123"
+    body = f'<html><body><p>{"Some text. " * 40}<a href="{link}">Read</a></p></body></html>'
+    headers = "Subject: Hello\nContent-Type: text/html; charset=utf-8\n"
+    if encoded:
+        headers += "Content-Transfer-Encoding: quoted-printable\n"
+        body = quopri.encodestring(body.encode()).decode()
+
+    _process(db_session, {"INBOX": [_raw("link", headers=headers, body=body)]})
+
+    (entry,) = get_all_entries(db_session)
+    assert BeautifulSoup(entry.body, "html.parser").a["href"] == link
