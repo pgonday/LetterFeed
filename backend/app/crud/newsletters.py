@@ -32,7 +32,7 @@ def get_newsletter_by_slug(db: Session, slug: str):
     return db.query(Newsletter).filter(Newsletter.slug == slug).first()
 
 
-def get_newsletters(db: Session, skip: int = 0, limit: int = 100):
+def get_newsletters(db: Session, skip: int = 0, limit: int | None = None):
     """Retrieve a list of newsletters."""
     logger.debug(f"Querying for newsletters with skip={skip}, limit={limit}")
     results = (

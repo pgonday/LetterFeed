@@ -408,3 +408,13 @@ def test_entry_received_at_is_stored_in_utc(db_session: Session):
     entries = get_entries_by_newsletter(db_session, newsletter.id)
     assert [e.subject for e in entries] == ["later", "earlier"]
     assert entries[0].received_at.hour == 17
+
+
+def test_get_newsletters_is_not_capped(db_session: Session):
+    """All newsletters are returned: email processing relies on it."""
+    for i in range(101):
+        create_newsletter(
+            db_session,
+            NewsletterCreate(name=f"N{i}", sender_emails=[f"n{i}@test.com"]),
+        )
+    assert len(get_newsletters(db_session)) == 101
