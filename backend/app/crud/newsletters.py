@@ -14,15 +14,16 @@ def get_newsletter_by_identifier(db: Session, identifier: str):
     """Retrieve a single newsletter by its ID or slug."""
     logger.debug(f"Querying for newsletter with identifier={identifier}")
     result = (
-        db.query(Newsletter, func.count(Entry.id))
+        db.query(Newsletter, func.count(Entry.id), func.max(Entry.received_at))
         .outerjoin(Entry, Newsletter.id == Entry.newsletter_id)
         .filter(or_(Newsletter.id == identifier, Newsletter.slug == identifier))
         .group_by(Newsletter.id)
         .first()
     )
     if result:
-        newsletter, count = result
+        newsletter, count, last_received_at = result
         newsletter.entries_count = count
+        newsletter.last_received_at = last_received_at
         return newsletter
     return None
 
@@ -32,11 +33,11 @@ def get_newsletter_by_slug(db: Session, slug: str):
     return db.query(Newsletter).filter(Newsletter.slug == slug).first()
 
 
-def get_newsletters(db: Session, skip: int = 0, limit: int = 100):
+def get_newsletters(db: Session, skip: int = 0, limit: int | None = None):
     """Retrieve a list of newsletters."""
     logger.debug(f"Querying for newsletters with skip={skip}, limit={limit}")
     results = (
-        db.query(Newsletter, func.count(Entry.id))
+        db.query(Newsletter, func.count(Entry.id), func.max(Entry.received_at))
         .outerjoin(Entry, Newsletter.id == Entry.newsletter_id)
         .group_by(Newsletter.id)
         .order_by(Newsletter.id)
@@ -46,8 +47,9 @@ def get_newsletters(db: Session, skip: int = 0, limit: int = 100):
     )
 
     newsletters_with_count = []
-    for newsletter, count in results:
+    for newsletter, count, last_received_at in results:
         newsletter.entries_count = count
+        newsletter.last_received_at = last_received_at
         newsletters_with_count.append(newsletter)
 
     return newsletters_with_count

@@ -200,3 +200,29 @@ def test_get_newsletter_feed_nonexistent_newsletter(client: TestClient):
     response = client.get("/feeds/nonexistent")
     assert response.status_code == 404
     assert response.json() == {"detail": "Newsletter not found"}
+
+
+def test_newsletters_expose_last_received_at(client: TestClient):
+    """The latest entry date is returned in UTC, or null without entries."""
+    created = client.post(
+        "/newsletters", json={"name": "Last", "sender_emails": ["last@test.com"]}
+    ).json()
+    assert created["last_received_at"] is None
+
+    for i, date in enumerate(["2026-12-22T09:00:00-08:00", "2026-12-21T10:00:00Z"]):
+        client.post(
+            f"/newsletters/{created['id']}/entries",
+            json={
+                "subject": "s",
+                "body": "b",
+                "message_id": f"last-{i}",
+                "received_at": date,
+            },
+        )
+
+    assert client.get("/newsletters").json()[0]["last_received_at"] == (
+        "2026-12-22T17:00:00Z"
+    )
+    assert client.get(f"/newsletters/{created['id']}").json()["last_received_at"] == (
+        "2026-12-22T17:00:00Z"
+    )

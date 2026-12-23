@@ -1,6 +1,17 @@
 import datetime
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import AfterValidator, BaseModel, ConfigDict
+
+
+def _to_utc(value: datetime.datetime) -> datetime.datetime:
+    """Convert to UTC. SQLite drops the offset, so a naive value is already UTC."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=datetime.UTC)
+    return value.astimezone(datetime.UTC)
+
+
+UtcDatetime = Annotated[datetime.datetime, AfterValidator(_to_utc)]
 
 
 class EntryBase(BaseModel):
@@ -9,7 +20,7 @@ class EntryBase(BaseModel):
     subject: str
     body: str
     message_id: str
-    received_at: datetime.datetime | None = None
+    received_at: UtcDatetime | None = None
 
 
 class EntryCreate(EntryBase):
@@ -23,6 +34,6 @@ class Entry(EntryBase):
 
     id: str
     newsletter_id: str
-    received_at: datetime.datetime
+    received_at: UtcDatetime
 
     model_config = ConfigDict(from_attributes=True)

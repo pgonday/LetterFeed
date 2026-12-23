@@ -12,4 +12,11 @@ const customJestConfig = {
   },
 };
 
-export default createJestConfig(customJestConfig);
+// Set after next/jest, which would otherwise ignore all of node_modules.
+// TanStack Table only ships ES modules, so Jest has to transform it.
+const jestConfig = async () => ({
+  ...(await createJestConfig(customJestConfig)()),
+  transformIgnorePatterns: ['/node_modules/(?!@tanstack/)', '^.+\\.module\\.(css|sass|scss)$'],
+});
+
+export default jestConfig;

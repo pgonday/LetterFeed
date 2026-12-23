@@ -3,6 +3,7 @@ from typing import List
 from pydantic import BaseModel, ConfigDict, EmailStr, field_validator
 
 from app.core.slug import sanitize_slug
+from app.schemas.entries import UtcDatetime
 
 
 class SenderBase(BaseModel):
@@ -60,5 +61,6 @@ class Newsletter(NewsletterBase):
     is_active: bool
     senders: List[Sender] = []
     entries_count: int
+    last_received_at: UtcDatetime | None = None
 
     model_config = ConfigDict(from_attributes=True)

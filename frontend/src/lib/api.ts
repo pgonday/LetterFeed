@@ -16,6 +16,7 @@ export interface Newsletter {
   extract_content: boolean
   senders: { id: string; email: string }[]
   entries_count: number
+  last_received_at?: string | null
 }
 
 export interface NewsletterCreate {
