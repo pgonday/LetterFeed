@@ -1,15 +1,24 @@
 import imaplib
 from email.message import Message
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
 from sqlalchemy.orm import Session
 
-from app.crud.newsletters import create_newsletter
+from app.crud.entries import get_entries_by_newsletter
+from app.crud.newsletters import create_newsletter, get_newsletters
 from app.crud.settings import create_or_update_settings
 from app.models.newsletters import Newsletter
 from app.schemas.newsletters import NewsletterCreate
 from app.schemas.settings import Settings, SettingsCreate
-from app.services.email_processor import _process_single_email, process_emails
+from app.services.email_processor import (
+    _clean_display_name,
+    _extract_sender,
+    _process_single_email,
+    process_emails,
+)
+from app.tests.conftest import set_uid_responses
 
 
 def _setup_test_email_processing(
@@ -27,7 +36,7 @@ def _setup_test_email_processing(
     msg["Subject"] = "Test Email"
     msg["Message-ID"] = "<test-message-id>"
     msg.set_payload("<html><body><p>Original Body</p></body></html>", "utf-8")
-    mock_mail.fetch.return_value = ("OK", [(b"1 (RFC822)", msg.as_bytes())])
+    set_uid_responses(mock_mail, msg.as_bytes())
 
     return mock_mail, newsletter, settings
 
@@ -55,8 +64,8 @@ def test_process_single_email_with_newsletter_move_folder(db_session: Session):
     _process_single_email("1", mock_mail, db_session, sender_map, settings)
 
     # 3. ASSERT
-    mock_mail.copy.assert_called_once_with("1", "NewsletterArchive")
-    mock_mail.store.assert_any_call("1", "+FLAGS", "\\Deleted")
+    mock_mail.uid.assert_any_call("COPY", "1", "NewsletterArchive")
+    mock_mail.uid.assert_any_call("STORE", "1", "+FLAGS", "\\Deleted")
 
 
 def test_process_single_email_with_global_move_folder(db_session: Session):
@@ -80,8 +89,8 @@ def test_process_single_email_with_global_move_folder(db_session: Session):
     _process_single_email("1", mock_mail, db_session, sender_map, settings)
 
     # 3. ASSERT
-    mock_mail.copy.assert_called_once_with("1", "GlobalArchive")
-    mock_mail.store.assert_any_call("1", "+FLAGS", "\\Deleted")
+    mock_mail.uid.assert_any_call("COPY", "1", "GlobalArchive")
+    mock_mail.uid.assert_any_call("STORE", "1", "+FLAGS", "\\Deleted")
 
 
 @patch("app.services.email_processor._connect_to_imap")
@@ -209,7 +218,7 @@ def test_process_single_email_with_encoded_from_header(db_session: Session):
     msg["Subject"] = "Test Email"
     msg["Message-ID"] = "<test-message-id-encoded-from>"
     msg.set_payload("<html><body><p>Body</p></body></html>", "utf-8")
-    mock_mail.fetch.return_value = ("OK", [(b"1 (RFC822)", msg.as_bytes())])
+    set_uid_responses(mock_mail, msg.as_bytes())
 
     sender_map = {}  # empty, to trigger auto-add
 
@@ -252,7 +261,7 @@ def test_process_single_email_with_null_bytes_in_body(db_session: Session):
     # The body contains NULL bytes that would cause readability-lxml to crash
     body_with_nulls = "<html><body><p>Hello\x00 World</p></body></html>"
     msg.set_payload(body_with_nulls, "utf-8")
-    mock_mail.fetch.return_value = ("OK", [(b"1 (RFC822)", msg.as_bytes())])
+    set_uid_responses(mock_mail, msg.as_bytes())
 
     sender_map = {newsletter.senders[0].email: newsletter}
 
@@ -278,3 +287,126 @@ def test_process_single_email_with_null_bytes_in_body(db_session: Session):
         # The body should be the original (but decoded) body, since extraction failed
         # Note: _get_email_body will decode the payload.
         assert "Hello\x00 World" in entry_create_arg.body
+
+
+def _sender_header_config(header: str):
+    """Stand in for the frozen env config, which cannot be patched in place."""
+    return patch(
+        "app.services.email_processor.env_config",
+        SimpleNamespace(sender_header=header),
+    )
+
+
+def test_clean_display_name_strips_alias_suffix():
+    """The alias suffix appended by forwarding services is removed."""
+    assert (
+        _clean_display_name("Example News 'contact at example.com'") == "Example News"
+    )
+    # Names that do not carry the suffix are left untouched.
+    assert _clean_display_name("Example Daily") == "Example Daily"
+    # A name made only of the suffix falls back to the original string.
+    assert _clean_display_name("'info at example.com'") == "'info at example.com'"
+
+
+def test_extract_sender_prefers_configured_header():
+    """The configured header wins over a rewritten 'From'."""
+    msg = Message()
+    msg["From"] = (
+        "\"Example News 'contact at example.com'\" "
+        "<a1b2c3d4-0000-4000-8000-000000000000+contact=example.com@alias.example>"
+    )
+    msg["X-AnonAddy-Original-Sender"] = "contact@example.com"
+
+    with _sender_header_config("X-AnonAddy-Original-Sender"):
+        assert _extract_sender(msg) == "contact@example.com"
+
+
+def test_extract_sender_falls_back_to_from_header():
+    """'From' is used when the header is unset, absent or unusable."""
+    msg = Message()
+    msg["From"] = "Example Daily <news@example.org>"
+
+    # No header configured: current behaviour is preserved.
+    with _sender_header_config(""):
+        assert _extract_sender(msg) == "news@example.org"
+
+    # Configured but absent from the message.
+    with _sender_header_config("X-AnonAddy-Original-Sender"):
+        assert _extract_sender(msg) == "news@example.org"
+
+    # Present but holding no usable address.
+    msg["X-AnonAddy-Original-Sender"] = "not an address"
+    with _sender_header_config("X-AnonAddy-Original-Sender"):
+        assert _extract_sender(msg) == "news@example.org"
+
+
+def _mock_imap_with_message(mock_imap: MagicMock, from_header: str) -> MagicMock:
+    mock_mail = MagicMock()
+    mock_imap.return_value = mock_mail
+    mock_mail.select.return_value = ("OK", [b"1"])
+    msg_bytes = (
+        f"From: {from_header}\nSubject: Hello\nMessage-ID: <case@test.com>\n\n<p>Hi</p>"
+    ).encode()
+    return set_uid_responses(mock_mail, msg_bytes)
+
+
+@patch("app.services.email_processor.imaplib.IMAP4_SSL")
+def test_process_emails_quotes_folder_names_with_spaces(mock_imap, db_session: Session):
+    """Folder names with spaces are quoted for SELECT and COPY (#29)."""
+    create_or_update_settings(
+        db_session,
+        SettingsCreate(
+            imap_server="imap.test.com",
+            imap_username="test",
+            imap_password="password",
+            search_folder="INBOX",
+        ),
+    )
+    create_newsletter(
+        db_session,
+        NewsletterCreate(
+            name="Self-Host Weekly",
+            sender_emails=["news@example.com"],
+            search_folder="Newsletters/Self-Host Weekly",
+            move_to_folder="Archive/Read Later",
+        ),
+    )
+    mock_mail = _mock_imap_with_message(mock_imap, "news@example.com")
+
+    process_emails(db_session)
+
+    mock_mail.select.assert_called_once_with('"Newsletters/Self-Host Weekly"')
+    mock_mail.uid.assert_any_call("COPY", b"1", '"Archive/Read Later"')
+
+
+@pytest.mark.parametrize(
+    ("stored_sender", "from_header"),
+    [
+        ("forekast@substack.com", "Forekast <Forekast@substack.com>"),
+        ("Forekast@substack.com", "forekast@substack.com"),
+    ],
+)
+@patch("app.services.email_processor.imaplib.IMAP4_SSL")
+def test_process_emails_matches_sender_case_insensitively(
+    mock_imap, stored_sender: str, from_header: str, db_session: Session
+):
+    """Sender matching ignores case on both the stored and incoming address (#29)."""
+    create_or_update_settings(
+        db_session,
+        SettingsCreate(
+            imap_server="imap.test.com",
+            imap_username="test",
+            imap_password="password",
+            search_folder="INBOX",
+            auto_add_new_senders=True,
+        ),
+    )
+    newsletter = create_newsletter(
+        db_session, NewsletterCreate(name="Forekast", sender_emails=[stored_sender])
+    )
+    _mock_imap_with_message(mock_imap, from_header)
+
+    process_emails(db_session)
+
+    assert len(get_newsletters(db_session)) == 1
+    assert len(get_entries_by_newsletter(db_session, newsletter.id)) == 1

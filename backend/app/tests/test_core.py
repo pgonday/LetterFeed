@@ -1,14 +1,22 @@
+import imaplib
 from datetime import datetime
 from unittest.mock import ANY, MagicMock, patch
 
+import pytest
 from sqlalchemy.orm import Session
 
-from app.core.imap import _test_imap_connection, get_folders, send_client_id
+from app.core.imap import (
+    _test_imap_connection,
+    get_folders,
+    quote_mailbox,
+    send_client_id,
+)
 from app.crud.newsletters import create_newsletter
 from app.crud.settings import create_or_update_settings
 from app.schemas.newsletters import NewsletterCreate
 from app.schemas.settings import SettingsCreate
 from app.services.email_processor import process_emails
+from app.tests.conftest import set_uid_responses
 
 
 @patch("app.core.imap.imaplib.IMAP4_SSL")
@@ -46,6 +54,7 @@ def test_get_folders(mock_imap):
 def test_send_client_id_registers_and_sends_imap_id_command():
     """Test sending IMAP client identity for providers that require it."""
     mock_mail = MagicMock()
+    mock_mail.capabilities = ("IMAP4REV1", "ID")
     mock_mail._simple_command.return_value = ("OK", [b"ID completed"])
 
     send_client_id(mock_mail)
@@ -53,6 +62,63 @@ def test_send_client_id_registers_and_sends_imap_id_command():
     mock_mail._simple_command.assert_called_once_with(
         "ID", '("name" "LetterFeed" "version" "0.4.0" "vendor" "LetterFeed")'
     )
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("INBOX", "INBOX"),
+        ("Newsletters/Tech", "Newsletters/Tech"),
+        ("[Gmail]/All Mail", '"[Gmail]/All Mail"'),
+        ("Newsletters/Self-Host Weekly", '"Newsletters/Self-Host Weekly"'),
+        ('Say "hi"', '"Say \\"hi\\""'),
+        ("back\\slash", '"back\\\\slash"'),
+        ("", '""'),
+    ],
+)
+def test_quote_mailbox(name: str, expected: str):
+    """Mailbox names are quoted and escaped only when IMAP requires it."""
+    assert quote_mailbox(name) == expected
+
+
+@pytest.mark.skipif(
+    not hasattr(imaplib.IMAP4, "_astring"),
+    reason="this Python's imaplib does not quote mailbox arguments itself",
+)
+@pytest.mark.parametrize(
+    "name", ["INBOX", "Newsletters/Self-Host Weekly", 'Say "hi"', "back\\slash"]
+)
+def test_quote_mailbox_is_not_double_quoted_by_imaplib(name: str):
+    """Newer imaplib releases pass our already-quoted mailbox names through unchanged."""
+    mail = imaplib.IMAP4.__new__(imaplib.IMAP4)
+    mail._encoding = "ascii"
+    quoted = quote_mailbox(name)
+    assert mail._astring(quoted) == quoted.encode("ascii")
+
+
+def test_send_client_id_uses_capabilities_advertised_after_login():
+    """Servers that only advertise ID once authenticated still get the ID command."""
+    mock_mail = MagicMock()
+    mock_mail.capabilities = ("IMAP4REV1", "AUTH=PLAIN")
+    mock_mail.capability.return_value = ("OK", [b"IMAP4rev1 IDLE ID"])
+    mock_mail._simple_command.return_value = ("OK", [b"ID completed"])
+
+    send_client_id(mock_mail)
+
+    mock_mail._simple_command.assert_called_once_with(
+        "ID", '("name" "LetterFeed" "version" "0.4.0" "vendor" "LetterFeed")'
+    )
+
+
+def test_send_client_id_skips_servers_without_id_support():
+    """Servers that never advertise ID (e.g. Purelymail) are not sent the command."""
+    mock_mail = MagicMock()
+    mock_mail.capabilities = ("IMAP4REV1", "AUTH=PLAIN")
+    mock_mail.capability.return_value = ("OK", [b"IMAP4rev1 IDLE"])
+
+    send_client_id(mock_mail)
+
+    mock_mail._simple_command.assert_not_called()
 
 
 @patch("app.services.email_processor.imaplib.IMAP4_SSL")
@@ -78,13 +144,13 @@ def test_process_emails(mock_imap, db_session: Session):
     # Mock IMAP connection and email fetching
     mock_mail = MagicMock()
     mock_imap.return_value = mock_mail
+    mock_mail.capabilities = ("IMAP4REV1", "ID")
     mock_mail.login.return_value = ("OK", [b"Login successful"])
     mock_mail.select.return_value = ("OK", [b"1"])
-    mock_mail.search.return_value = ("OK", [b"1"])
 
     # Mock email content
     mock_msg_bytes = b"From: newsletter@example.com\nSubject: Test Subject\nMessage-ID: <test@test.com>\n\n<p>Test Body</p>"
-    mock_mail.fetch.return_value = ("OK", [(None, mock_msg_bytes)])
+    set_uid_responses(mock_mail, mock_msg_bytes)
 
     process_emails(db_session)
 
@@ -94,11 +160,11 @@ def test_process_emails(mock_imap, db_session: Session):
         "ID", '("name" "LetterFeed" "version" "0.4.0" "vendor" "LetterFeed")'
     )
     mock_mail.select.assert_called_once_with("INBOX")
-    mock_mail.search.assert_called_once_with(None, "(UNSEEN)")
-    mock_mail.fetch.assert_called_once_with(b"1", "(BODY.PEEK[])")
-    mock_mail.store.assert_any_call(b"1", "+FLAGS", "\\Seen")
-    mock_mail.copy.assert_called_once_with(b"1", "Processed")
-    mock_mail.store.assert_any_call(b"1", "+FLAGS", "\\Deleted")
+    mock_mail.uid.assert_any_call("SEARCH", "(UNSEEN)")
+    mock_mail.uid.assert_any_call("FETCH", b"1", "(BODY.PEEK[])")
+    mock_mail.uid.assert_any_call("STORE", b"1", "+FLAGS", "\\Seen")
+    mock_mail.uid.assert_any_call("COPY", b"1", "Processed")
+    mock_mail.uid.assert_any_call("STORE", b"1", "+FLAGS", "\\Deleted")
     mock_mail.expunge.assert_called_once()
     mock_mail.logout.assert_called_once()
 
@@ -175,9 +241,8 @@ def test_process_emails_auto_add_sender(mock_imap, db_session: Session):
     mock_imap.return_value = mock_mail
     mock_mail.login.return_value = ("OK", [b"Login successful"])
     mock_mail.select.return_value = ("OK", [b"1"])
-    mock_mail.search.return_value = ("OK", [b"1"])
     mock_msg_bytes = b"From: New Sender <new@example.com>\nSubject: New Email\nMessage-ID: <new@new.com>\n\nHello"
-    mock_mail.fetch.return_value = ("OK", [(None, mock_msg_bytes)])
+    set_uid_responses(mock_mail, mock_msg_bytes)
 
     process_emails(db_session)
 
@@ -222,14 +287,14 @@ def test_process_emails_no_move_or_read(mock_imap, db_session: Session):
     mock_imap.return_value = mock_mail
     mock_mail.login.return_value = ("OK", [b"Login successful"])
     mock_mail.select.return_value = ("OK", [b"1"])
-    mock_mail.search.return_value = ("OK", [b"1"])
     mock_msg_bytes = b"From: newsletter@example.com\nSubject: Test Subject\nMessage-ID: <test@test.com>\n\nTest Body"
-    mock_mail.fetch.return_value = ("OK", [(None, mock_msg_bytes)])
+    set_uid_responses(mock_mail, mock_msg_bytes)
 
     process_emails(db_session)
 
-    mock_mail.store.assert_not_called()
-    mock_mail.copy.assert_not_called()
+    uid_commands = [call.args[0] for call in mock_mail.uid.call_args_list]
+    assert "STORE" not in uid_commands
+    assert "COPY" not in uid_commands
 
 
 @patch("app.services.email_processor.imaplib.IMAP4_SSL")
@@ -264,10 +329,9 @@ def test_process_emails_avoids_duplicates(mock_imap, db_session: Session):
     mock_imap.return_value = mock_mail
     mock_mail.login.return_value = ("OK", [b"Login successful"])
     mock_mail.select.return_value = ("OK", [b"1"])
-    mock_mail.search.return_value = ("OK", [b"1"])
     # This email has the same Message-ID as the one we just created
     mock_msg_bytes = b"From: newsletter@example.com\nSubject: Test Subject\nMessage-ID: <existing@message.com>\n\nTest Body"
-    mock_mail.fetch.return_value = ("OK", [(None, mock_msg_bytes)])
+    set_uid_responses(mock_mail, mock_msg_bytes)
 
     process_emails(db_session)
 
