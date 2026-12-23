@@ -238,3 +238,39 @@ def test_master_feed_is_available_by_default(client: TestClient):
 def test_settings_expose_master_feed_enabled(client: TestClient):
     """The master feed setting is returned, and on by default."""
     assert client.get("/imap/settings").json()["master_feed_enabled"] is True
+
+
+def _set_master_feed(client: TestClient, enabled: bool) -> dict:
+    return client.post(
+        "/imap/settings",
+        json={
+            "imap_server": "imap.example.com",
+            "imap_username": "test@example.com",
+            "master_feed_enabled": enabled,
+        },
+    ).json()
+
+
+def test_master_feed_can_be_turned_off_and_on(client: TestClient):
+    """Turning it off hides the master feed only, and is reversible."""
+    newsletter = client.post(
+        "/newsletters", json={"name": "Kept", "sender_emails": ["kept@test.com"]}
+    ).json()
+
+    assert _set_master_feed(client, False)["master_feed_enabled"] is False
+    assert client.get("/feeds/all").status_code == 404
+    assert client.get(f"/feeds/{newsletter['id']}").status_code == 200
+
+    _set_master_feed(client, True)
+    assert client.get("/feeds/all").status_code == 200
+
+
+def test_master_feed_setting_is_locked_by_environment(client: TestClient):
+    """The environment value wins over the one saved in the UI."""
+    with patch("app.crud.settings.env_settings") as env_settings:
+        env_settings.model_dump.return_value = {"master_feed_enabled": False}
+
+        saved = _set_master_feed(client, True)
+        assert saved["master_feed_enabled"] is False
+        assert "master_feed_enabled" in saved["locked_fields"]
+        assert client.get("/feeds/all").status_code == 404
