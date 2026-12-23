@@ -8,7 +8,7 @@
 ## Config
 
 - Environment variables are declared in `backend/app/core/config.py` with the `LETTERFEED_` prefix, and documented in `.env.example`.
-- Next.js reads `LETTERFEED_BACKEND_URL` itself, in `frontend/src/middleware.ts`.
+- Next.js reads `LETTERFEED_BACKEND_URL` itself, in `frontend/src/proxy.ts`.
 
 ## Decisions
 

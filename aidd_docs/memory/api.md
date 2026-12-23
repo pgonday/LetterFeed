@@ -3,7 +3,7 @@
 ## Surface
 
 - REST in JSON for the UI, Atom for the feeds, with one router per domain in `backend/app/routers/`.
-- `frontend/src/middleware.ts` relays `/api/*` and strips `/api`: backend routes carry no such prefix.
+- `frontend/src/proxy.ts` relays `/api/*` and strips `/api`: backend routes carry no such prefix.
 - The OpenAPI pages are disabled in production.
 
 ## Conventions
