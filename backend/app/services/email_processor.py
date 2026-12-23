@@ -11,7 +11,7 @@ from readability import Document
 from sqlalchemy.orm import Session
 
 from app.core.config import settings as env_config
-from app.core.imap import quote_mailbox, send_client_id
+from app.core.imap import open_connection, quote_mailbox, send_client_id
 from app.core.logging import get_logger
 from app.crud.entries import create_entry, get_entry_by_message_id
 from app.crud.newsletters import create_newsletter, get_newsletters
@@ -43,7 +43,7 @@ def _connect_to_imap(
     """Connect to the IMAP server and select the mailbox."""
     try:
         logger.info(f"Connecting to IMAP server: {settings.imap_server}")
-        mail = imaplib.IMAP4_SSL(settings.imap_server)
+        mail = open_connection(settings.imap_server)
         mail.login(settings.imap_username, settings.imap_password)
         send_client_id(mail)
         status, messages = mail.select(quote_mailbox(search_folder))
