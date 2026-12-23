@@ -9,7 +9,7 @@
 
 - No roles. `backend/app/main.py` protects the newsletter and IMAP routers with `protected_route`.
 - Feeds stay public even with authentication enabled, since RSS readers cannot log in: whoever has the address can read them.
-- `/feeds/all` has a guessable address, so on a public instance it exposes the recent entries of every newsletter.
+- `/feeds/all` has a guessable address and exposes the recent entries of every newsletter: the master feed setting turns it off, and it then answers 404.
 
 ## Sessions
 
