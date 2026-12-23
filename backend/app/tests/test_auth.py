@@ -1,8 +1,11 @@
+from datetime import timedelta
 from unittest.mock import patch
 
+import jwt
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from app.core.auth import create_access_token
 from app.crud.settings import create_or_update_settings
 from app.schemas.settings import SettingsCreate
 
@@ -168,3 +171,37 @@ def test_auth_with_env_vars(client: TestClient):
         response = client.get("/auth/status")
         assert response.status_code == 200
         assert response.json() == {"auth_enabled": True}
+
+
+def _set_credentials(db_session: Session, username="admin", password="password"):
+    create_or_update_settings(
+        db_session,
+        SettingsCreate(
+            imap_server="test.com",
+            imap_username="test",
+            auth_username=username,
+            auth_password=password,
+        ),
+    )
+
+
+def _call_with(client: TestClient, token: str) -> int:
+    headers = {"Authorization": f"Bearer {token}"}
+    return client.get("/newsletters", headers=headers).status_code
+
+
+def test_only_a_valid_token_is_accepted(client: TestClient, db_session: Session):
+    """The signature, the algorithm, the expiry and the user are all checked."""
+    _set_credentials(db_session)
+    minute = timedelta(minutes=1)
+
+    assert _call_with(client, create_access_token({"sub": "admin"}, minute)) == 200
+    refused = {
+        "expired": create_access_token({"sub": "admin"}, -minute),
+        "other user": create_access_token({"sub": "other"}, minute),
+        "no user": create_access_token({}, minute),
+        "wrong key": jwt.encode({"sub": "admin"}, "x" * 32, algorithm="HS256"),
+        "unsigned": jwt.encode({"sub": "admin"}, None, algorithm="none"),
+    }
+    for reason, token in refused.items():
+        assert _call_with(client, token) == 401, reason
