@@ -1,6 +1,7 @@
 import uuid
 import xml.etree.ElementTree as ET
 
+import pytest
 from sqlalchemy.orm import Session
 
 from app.crud.entries import create_entry
@@ -114,3 +115,40 @@ def test_generate_feed_nonexistent_newsletter(db_session: Session):
     """Test feed generation for a non-existent newsletter."""
     feed_xml = generate_feed(db_session, "nonexistent-id")
     assert feed_xml is None
+
+
+ATOM = "{http://www.w3.org/2005/Atom}"
+
+
+@pytest.mark.parametrize(
+    ("name", "subject", "expected_name", "expected_subject"),
+    [
+        ("Ne\x00ws", "He\x0bllo", "News", "Hello"),
+        ("News", "Café\t\U0001f600", "News", "Café\t\U0001f600"),
+        ("\x01", "\x01", "(unnamed)", "(no subject)"),
+        ("News", "", "News", "(no subject)"),
+    ],
+)
+def test_feeds_stay_valid_whatever_the_text(
+    db_session: Session, name, subject, expected_name, expected_subject
+):
+    """XML forbids most control characters, and feedgen refuses empty titles."""
+    newsletter = create_newsletter(
+        db_session, NewsletterCreate(name=name, sender_emails=["a@example.com"])
+    )
+    create_entry(
+        db_session,
+        EntryCreate(subject=subject, body="<p>a\x08b\ufffe\né</p>", message_id="<1>"),
+        newsletter.id,
+    )
+
+    feed = ET.fromstring(generate_feed(db_session, newsletter.id))
+    master = ET.fromstring(generate_master_feed(db_session))
+
+    assert feed.findtext(f"{ATOM}title") == expected_name
+    entry = feed.find(f"{ATOM}entry")
+    assert entry.findtext(f"{ATOM}title") == expected_subject
+    assert entry.findtext(f"{ATOM}content") == "<p>ab\né</p>"
+    assert master.find(f"{ATOM}entry").findtext(f"{ATOM}title") == (
+        f"[{expected_name}] {expected_subject}"
+    )
