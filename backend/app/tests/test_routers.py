@@ -226,3 +226,10 @@ def test_newsletters_expose_last_received_at(client: TestClient):
     assert client.get(f"/newsletters/{created['id']}").json()["last_received_at"] == (
         "2026-12-22T17:00:00Z"
     )
+
+
+def test_master_feed_is_available_by_default(client: TestClient):
+    """The master feed answers without touching the settings."""
+    response = client.get("/feeds/all")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/atom+xml")
