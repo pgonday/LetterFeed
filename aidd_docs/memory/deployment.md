@@ -16,6 +16,8 @@
 
 ## Infrastructure
 
-- Only the frontend is published; it reaches the backend over the compose network.
-- The SQLite database lives in the volume mounted on `/data`: losing it loses every newsletter and entry.
+- Only the frontend is published; it reaches the backend over the compose network, and needs `LETTERFEED_BACKEND_URL` alone.
+- Dokploy does not use the compose files of this repository: a change to them must be made there by hand.
+- Neither container runs as root. The backend starts as root to take ownership of `/data`, then drops it.
+- The SQLite database lives in the volume mounted on `/data`, and nowhere else: losing it loses every newsletter and entry.
 - The backend container runs the Alembic migrations before it starts.

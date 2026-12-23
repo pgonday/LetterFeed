@@ -20,4 +20,6 @@ EXPOSE 8000
 
 ENV LETTERFEED_PRODUCTION=true
 ENV PATH="/app/.venv/bin:$PATH"
-CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+# Starts as root only to take over /data, which earlier images filled as root.
+RUN adduser -D -H app
+CMD ["sh", "-c", "chown -R app:app /data && exec su app -s /bin/sh -c 'alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000'"]
