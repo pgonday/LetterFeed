@@ -32,6 +32,7 @@ class Settings(BaseSettings):
     mark_as_read: bool = False
     email_check_interval: int = 15
     auto_add_new_senders: bool = False
+    master_feed_enabled: bool = True
     sender_header: str = Field(
         "",
         validation_alias=AliasChoices("SENDER_HEADER", "LETTERFEED_SENDER_HEADER"),

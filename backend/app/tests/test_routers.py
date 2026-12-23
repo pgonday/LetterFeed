@@ -233,3 +233,8 @@ def test_master_feed_is_available_by_default(client: TestClient):
     response = client.get("/feeds/all")
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("application/atom+xml")
+
+
+def test_settings_expose_master_feed_enabled(client: TestClient):
+    """The master feed setting is returned, and on by default."""
+    assert client.get("/imap/settings").json()["master_feed_enabled"] is True
