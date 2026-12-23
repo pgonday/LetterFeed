@@ -1,6 +1,6 @@
 ---
 objective: "The master feed can be turned off in the settings: its address then answers 404 and its line leaves the home page."
-status: in-progress
+status: implemented
 ---
 
 # Plan: Setting to allow or disallow the master feed
