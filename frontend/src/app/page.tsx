@@ -30,14 +30,14 @@ function LetterFeedApp() {
 
   const fetchData = useCallback(async () => {
     try {
-      const [newslettersData, settingsData, foldersData] = await Promise.all([
+      // Not awaited: the mail server can be slow, and only the dialogs need it.
+      getImapFolders().then(setFolderOptions)
+      const [newslettersData, settingsData] = await Promise.all([
         getNewsletters(),
         getSettings(),
-        getImapFolders(),
       ])
       setNewsletters(newslettersData)
       setSettings(settingsData)
-      setFolderOptions(foldersData)
     } catch (error) {
       console.error("Failed to fetch data:", error)
     } finally {

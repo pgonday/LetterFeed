@@ -22,8 +22,11 @@ jest.mock("@/lib/api", () => ({
 
 const mockedApi = api as jest.Mocked<typeof api>
 
-const renderPage = async (master_feed_enabled: boolean) => {
-  mockedApi.getImapFolders.mockResolvedValue([])
+const renderPage = async (
+  master_feed_enabled: boolean,
+  folders: Promise<string[]> = Promise.resolve([])
+) => {
+  mockedApi.getImapFolders.mockReturnValue(folders)
   mockedApi.getSettings.mockResolvedValue({
     id: 1,
     imap_server: "",
@@ -59,5 +62,10 @@ describe("Home page", () => {
   it("hides the master feed when it is off", async () => {
     await renderPage(false)
     expect(screen.queryByText("Master Feed")).not.toBeInTheDocument()
+  })
+
+  it("does not wait for the mail server", async () => {
+    await renderPage(true, new Promise(() => {}))
+    expect(screen.getByText("Master Feed")).toBeInTheDocument()
   })
 })
