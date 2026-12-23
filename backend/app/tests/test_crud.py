@@ -386,3 +386,25 @@ def test_get_all_entries(db_session: Session):
     # Check that newsletter relationship is loaded
     assert all_entries[0].newsletter.name == "Newsletter One"
     assert all_entries[1].newsletter.name == "Newsletter Two"
+
+
+def test_entry_received_at_is_stored_in_utc(db_session: Session):
+    """Offsets are converted before SQLite drops them, so entries sort correctly."""
+    newsletter = create_newsletter(
+        db_session, NewsletterCreate(name="UTC", sender_emails=["utc@test.com"])
+    )
+    for subject, date in [
+        ("later", "2026-12-22T09:00:00-08:00"),  # 17:00 UTC
+        ("earlier", "2026-12-22T12:00:00+00:00"),
+    ]:
+        create_entry(
+            db_session,
+            EntryCreate(
+                subject=subject, body="b", message_id=subject, received_at=date
+            ),
+            newsletter.id,
+        )
+
+    entries = get_entries_by_newsletter(db_session, newsletter.id)
+    assert [e.subject for e in entries] == ["later", "earlier"]
+    assert entries[0].received_at.hour == 17
