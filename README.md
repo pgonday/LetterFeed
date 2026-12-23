@@ -26,13 +26,15 @@ It periodically scans your email inbox via IMAP for new emails from the senders 
 
 2.  **Configure environment variables:**
 
-    Settings related to IMAP, email processing, the master feed, and username/password can be set via env variables or the UI. All other settings have to be set via env vars. Settings set in the `.env` file are locked in the UI. If you set the IMAP password there, set the IMAP server there too: otherwise the UI refuses to change the server.
+    Settings related to IMAP, email processing and the master feed can be set via env variables or the UI. All other settings have to be set via env vars. Settings set in the `.env` file are locked in the UI. If you set the IMAP password there, set the IMAP server there too: otherwise the UI refuses to change the server.
 
     ```bash
     cp .env.example .env
     ```
 
     Edit the `.env` file with your specific settings. All settings are explained in the `.env.example`.
+
+    Without `LETTERFEED_AUTH_USERNAME` and `LETTERFEED_AUTH_PASSWORD`, anyone who reaches the application can use it. Set both, with `LETTERFEED_SECRET_KEY`. On a public instance, put a reverse proxy in front: the limit on failed logins relies on the client address it reports.
 
 3.  **Run the Docker containers:**
 

@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import sessionmaker
 
+from app.core import login_limit
 from app.core.database import Base, engine, get_db
 from app.main import app
 
@@ -24,6 +25,12 @@ def setup_and_teardown_db():
     Base.metadata.create_all(bind=engine)
     yield
     Base.metadata.drop_all(bind=engine)
+
+
+@pytest.fixture(autouse=True)
+def forget_login_attempts():
+    """Give each test its full number of login attempts."""
+    login_limit.reset()
 
 
 @pytest.fixture(name="db_session")

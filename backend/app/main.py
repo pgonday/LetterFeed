@@ -18,6 +18,12 @@ async def lifespan(app: FastAPI):
     setup_logging()
     logger = get_logger(__name__)
 
+    if bool(settings.auth_username) != bool(settings.auth_password):
+        raise RuntimeError(
+            "Set both LETTERFEED_AUTH_USERNAME and LETTERFEED_AUTH_PASSWORD, or "
+            "neither: with only one, the application would be open to anyone."
+        )
+
     logger.info(f"DATABASE_URL used: {settings.database_url}")
     logger.info("Starting up Letterfeed backend...")
     Base.metadata.create_all(bind=engine)

@@ -104,7 +104,7 @@ def protected_route(
 
     # Check if the username from the token matches the configured username
     correct_username = secrets.compare_digest(
-        token_data.username, auth_creds["username"]
+        token_data.username.encode(), auth_creds["username"].encode()
     )
     if not correct_username:
         raise credentials_exception

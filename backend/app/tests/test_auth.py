@@ -2,11 +2,16 @@ from datetime import timedelta
 from unittest.mock import patch
 
 import jwt
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from app.core import login_limit
 from app.core.auth import create_access_token
-from app.crud.settings import create_or_update_settings
+from app.core.config import Settings
+from app.crud.settings import create_or_update_settings, get_settings
+from app.main import app
+from app.models.settings import Settings as SettingsModel
 from app.schemas.settings import SettingsCreate
 
 
@@ -205,3 +210,133 @@ def test_only_a_valid_token_is_accepted(client: TestClient, db_session: Session)
     }
     for reason, token in refused.items():
         assert _call_with(client, token) == 401, reason
+
+
+def _login(client: TestClient, password: str, address="203.0.113.1", username="admin"):
+    return client.post(
+        "/auth/login",
+        data={"username": username, "password": password},
+        headers={"X-Forwarded-For": address},
+    )
+
+
+def test_login_is_refused_after_five_failures(client: TestClient, db_session: Session):
+    """Even the right password is refused, or guessing could go on."""
+    _set_credentials(db_session)
+
+    for _ in range(5):
+        assert _login(client, "wrong").status_code == 401
+    with patch("app.routers.auth.verify_password") as verify:
+        response = _login(client, "password")
+
+    assert response.status_code == 429
+    assert 0 < int(response.headers["Retry-After"]) <= 15 * 60
+    assert "Too many" in response.json()["detail"]
+    verify.assert_not_called()
+    assert _login(client, "password", address="203.0.113.2").status_code == 200
+
+    now = login_limit.monotonic()
+    with patch("app.core.login_limit.monotonic", return_value=now + 15 * 60 + 1):
+        assert _login(client, "password").status_code == 200
+
+
+def test_a_successful_login_clears_the_failures(
+    client: TestClient, db_session: Session
+):
+    """Four typos then a success leave all the attempts available."""
+    _set_credentials(db_session)
+
+    for _ in range(2):
+        for _ in range(4):
+            assert _login(client, "wrong").status_code == 401
+        assert _login(client, "password").status_code == 200
+
+
+@pytest.mark.parametrize(
+    "addresses",
+    [
+        # Only the last value is written by the proxy, the others can be forged.
+        [f"198.51.100.{i}, 203.0.113.1" for i in range(6)],
+        [f"2001:db8:1:2::{i}" for i in range(1, 7)],
+        ["203.0.113.1", "::ffff:203.0.113.1"] * 3,
+    ],
+)
+def test_one_client_cannot_pass_for_several(
+    client: TestClient, db_session: Session, addresses
+):
+    """Changing address within one's own reach gives no extra attempt."""
+    _set_credentials(db_session)
+
+    statuses = [_login(client, "wrong", address=a).status_code for a in addresses]
+
+    assert statuses == [401] * 5 + [429]
+
+
+def test_login_accepts_any_character(client: TestClient, db_session: Session):
+    """No username or password makes the login fail with a 500."""
+    _set_credentials(db_session, username="rené", password="motdepasse")
+
+    response = _login(client, "motdepasse", username="rené")
+    assert response.status_code == 200
+    assert _call_with(client, response.json()["access_token"]) == 200
+    assert _login(client, "motdepasse", username="renée").status_code == 401
+    assert _login(client, "a\x00b", username="rené").status_code == 401
+    assert _login(client, "a" * 5000, username="rené").status_code == 401
+
+
+@pytest.mark.parametrize(
+    ("username", "password", "starts"),
+    [
+        ("admin", None, False),
+        ("admin", "", False),
+        (None, "hunter2", False),
+        ("", "hunter2", False),
+        ("admin", "hunter2", True),
+        (None, None, True),
+        ("", "", True),
+    ],
+)
+def test_partial_credentials_stop_the_startup(username, password, starts):
+    """Half a configuration would silently leave the instance open."""
+    env = Settings(_env_file=None, auth_username=username, auth_password=password)
+    with patch("app.main.settings", env):
+        if starts:
+            with TestClient(app):
+                pass
+        else:
+            with pytest.raises(RuntimeError) as error, TestClient(app):
+                pass
+            message = str(error.value)
+            assert "LETTERFEED_AUTH_USERNAME" in message
+            assert "LETTERFEED_AUTH_PASSWORD" in message
+            assert "hunter2" not in message
+
+
+@pytest.mark.parametrize(
+    "credentials", [{"auth_username": "admin"}, {"auth_password": "hunter2"}]
+)
+def test_partial_credentials_cannot_be_saved(
+    client: TestClient, db_session: Session, credentials
+):
+    """The settings API follows the same rule."""
+    settings = {"imap_server": "a.com", "imap_username": "u"}
+
+    response = client.post("/imap/settings", json={**settings, **credentials})
+
+    assert response.status_code == 400
+    assert not get_settings(db_session).imap_server
+
+
+def test_partial_credentials_already_saved_do_not_block_other_settings(
+    client: TestClient, db_session: Session
+):
+    """The dialog sends the username back, and offers no way to complete it."""
+    db_session.query(SettingsModel).one().auth_username = "admin"
+    db_session.commit()
+
+    response = client.post(
+        "/imap/settings",
+        json={"imap_server": "a.com", "imap_username": "u", "auth_username": "admin"},
+    )
+
+    assert response.status_code == 200
