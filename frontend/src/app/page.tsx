@@ -69,7 +69,7 @@ function LetterFeedApp() {
           onOpenSettings={() => setIsSettingsOpen(true)}
         />
 
-        {newsletters.length > 0 && <MasterFeedCard />}
+        {newsletters.length > 0 && settings?.master_feed_enabled && <MasterFeedCard />}
 
         {newsletters.length > 0 ? (
           <NewsletterList newsletters={newsletters} onEditNewsletter={openEditDialog} />
