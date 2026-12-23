@@ -54,7 +54,7 @@ export function SettingsDialog({
     if (settings) {
       setCurrentSettings({ ...settings, imap_password: "" })
     }
-  }, [settings])
+  }, [settings, isOpen])
 
   if (!currentSettings) return null
 
@@ -86,7 +86,11 @@ export function SettingsDialog({
     if (!currentSettings) return
     setTestConnectionStatus("loading")
     try {
-      await updateSettings(currentSettings)
+      // The test saves the draft, but must not turn a public feed on or off.
+      await updateSettings({
+        ...currentSettings,
+        master_feed_enabled: settings.master_feed_enabled,
+      })
       const result = await testImapConnection()
       setTestConnectionStatus("success")
       setTestConnectionMessage(result.message)
@@ -280,6 +284,26 @@ export function SettingsDialog({
                 Auto-add new senders
               </Label>
             </div>
+
+            <h3 className="text-lg font-medium pt-2">Feeds</h3>
+            <div className="flex items-center space-x-2">
+              <Checkbox
+                id="master-feed"
+                checked={currentSettings.master_feed_enabled}
+                onCheckedChange={(checked) =>
+                  handleSettingsChange("master_feed_enabled", !!checked)
+                }
+                disabled={settings.locked_fields.includes("master_feed_enabled")}
+                aria-describedby="master-feed-help"
+              />
+              <Label htmlFor="master-feed" className="text-sm font-normal">
+                Enable master feed
+              </Label>
+            </div>
+            <p id="master-feed-help" className="text-sm text-muted-foreground">
+              Anyone who knows its address can read the entries of all your
+              newsletters.
+            </p>
           </div>
         </div>
         <DialogFooter>

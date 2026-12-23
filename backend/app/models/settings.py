@@ -1,4 +1,4 @@
-from sqlalchemy import Boolean, Column, Integer, String
+from sqlalchemy import Boolean, Column, Integer, String, true
 
 from app.core.database import Base
 
@@ -17,5 +17,8 @@ class Settings(Base):
     mark_as_read = Column(Boolean, default=False)
     email_check_interval = Column(Integer, default=15)  # Interval in minutes
     auto_add_new_senders = Column(Boolean, default=False)
+    master_feed_enabled = Column(
+        Boolean, default=True, server_default=true(), nullable=False
+    )
     auth_username = Column(String, nullable=True)
     auth_password_hash = Column(String, nullable=True)

@@ -58,6 +58,7 @@ def get_settings(db: Session, with_password: bool = False) -> SettingsSchema:
         "mark_as_read": db_settings.mark_as_read,
         "email_check_interval": db_settings.email_check_interval,
         "auto_add_new_senders": db_settings.auto_add_new_senders,
+        "master_feed_enabled": db_settings.master_feed_enabled,
         "auth_username": db_settings.auth_username,
     }
 

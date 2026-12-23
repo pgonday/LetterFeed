@@ -30,14 +30,14 @@ function LetterFeedApp() {
 
   const fetchData = useCallback(async () => {
     try {
-      const [newslettersData, settingsData, foldersData] = await Promise.all([
+      // Not awaited: the mail server can be slow, and only the dialogs need it.
+      getImapFolders().then(setFolderOptions)
+      const [newslettersData, settingsData] = await Promise.all([
         getNewsletters(),
         getSettings(),
-        getImapFolders(),
       ])
       setNewsletters(newslettersData)
       setSettings(settingsData)
-      setFolderOptions(foldersData)
     } catch (error) {
       console.error("Failed to fetch data:", error)
     } finally {
@@ -69,7 +69,7 @@ function LetterFeedApp() {
           onOpenSettings={() => setIsSettingsOpen(true)}
         />
 
-        {newsletters.length > 0 && <MasterFeedCard />}
+        {newsletters.length > 0 && settings?.master_feed_enabled && <MasterFeedCard />}
 
         {newsletters.length > 0 ? (
           <NewsletterList newsletters={newsletters} onEditNewsletter={openEditDialog} />
