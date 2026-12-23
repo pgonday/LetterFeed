@@ -32,6 +32,7 @@ const mockSettings: Settings = {
   mark_as_read: true,
   email_check_interval: 30,
   auto_add_new_senders: false,
+  master_feed_enabled: true,
   locked_fields: ["imap_server"], // Mock a locked field
 }
 
@@ -173,6 +174,65 @@ describe("SettingsDialog", () => {
     await waitFor(() => {
       expect(screen.getByText("Authentication failed")).toBeInTheDocument()
       expect(screen.getByTestId("connection-status")).toHaveClass("text-red-600")
+    })
+  })
+
+  describe("master feed", () => {
+    const dialog = (props = {}) => (
+      <SettingsDialog
+        settings={mockSettings}
+        folderOptions={mockFolderOptions}
+        isOpen={true}
+        onOpenChange={handleOpenChange}
+        onSuccess={handleSuccess}
+        {...props}
+      />
+    )
+    const checkbox = () => screen.getByLabelText("Enable master feed")
+
+    it("can be turned off", async () => {
+      mockedApi.updateSettings.mockResolvedValueOnce(mockSettings)
+      render(dialog())
+      expect(checkbox()).toBeChecked()
+
+      fireEvent.click(checkbox())
+      fireEvent.click(screen.getByRole("button", { name: /Save Settings/i }))
+
+      await waitFor(() => expect(handleSuccess).toHaveBeenCalled())
+      expect(mockedApi.updateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ master_feed_enabled: false })
+      )
+    })
+
+    it("is disabled when set by the environment", () => {
+      render(
+        dialog({
+          settings: { ...mockSettings, locked_fields: ["master_feed_enabled"] },
+        })
+      )
+      expect(checkbox()).toBeDisabled()
+    })
+
+    it("forgets an unsaved change when reopened", () => {
+      const { rerender } = render(dialog())
+      fireEvent.click(checkbox())
+      expect(checkbox()).not.toBeChecked()
+
+      rerender(dialog({ isOpen: false }))
+      rerender(dialog())
+      expect(checkbox()).toBeChecked()
+    })
+
+    it("is not changed by a connection test", async () => {
+      mockedApi.testImapConnection.mockResolvedValueOnce({ message: "OK" })
+      render(dialog())
+      fireEvent.click(checkbox())
+      fireEvent.click(screen.getByRole("button", { name: /Test Connection/i }))
+
+      await waitFor(() => expect(screen.getByText("OK")).toBeInTheDocument())
+      expect(mockedApi.updateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ master_feed_enabled: true })
+      )
     })
   })
 })

@@ -172,6 +172,7 @@ describe("API Functions", () => {
         mark_as_read: true,
         email_check_interval: 60,
         auto_add_new_senders: false,
+        master_feed_enabled: true,
         locked_fields: [],
       }
       mockFetch(mockSettings)
@@ -197,6 +198,7 @@ describe("API Functions", () => {
         mark_as_read: false,
         email_check_interval: 120,
         auto_add_new_senders: true,
+        master_feed_enabled: false,
       }
       const updatedSettings = { id: 1, ...newSettings, locked_fields: [] }
       mockFetch(updatedSettings)

@@ -46,6 +46,7 @@ export interface Settings {
     mark_as_read: boolean;
     email_check_interval: number;
     auto_add_new_senders: boolean;
+    master_feed_enabled: boolean;
     locked_fields: string[];
 }
 
@@ -58,6 +59,7 @@ export interface SettingsCreate {
     mark_as_read: boolean;
     email_check_interval: number;
     auto_add_new_senders: boolean;
+    master_feed_enabled: boolean;
 }
 
 
