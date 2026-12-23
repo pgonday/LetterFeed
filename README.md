@@ -26,7 +26,7 @@ It periodically scans your email inbox via IMAP for new emails from the senders 
 
 2.  **Configure environment variables:**
 
-    Settings related to IMAP, email processing, the master feed, and username/password can be set via env variables or the UI. All other settings have to be set via env vars. Settings set in the `.env` file are locked in the UI.
+    Settings related to IMAP, email processing, the master feed, and username/password can be set via env variables or the UI. All other settings have to be set via env vars. Settings set in the `.env` file are locked in the UI. If you set the IMAP password there, set the IMAP server there too: otherwise the UI refuses to change the server.
 
     ```bash
     cp .env.example .env
