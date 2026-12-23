@@ -1,5 +1,6 @@
 import imaplib
 import re
+import ssl
 from collections.abc import Iterable
 
 from app.core.logging import get_logger
@@ -51,11 +52,20 @@ def send_client_id(mail: imaplib.IMAP4_SSL) -> None:
         logger.warning(f"Failed to send IMAP ID command: {e}")
 
 
+def open_connection(server: str) -> imaplib.IMAP4_SSL:
+    """Connect to the mail server, verifying its certificate and host name.
+
+    imaplib's default context verifies neither, which would hand the mailbox
+    password to anyone able to intercept the connection.
+    """
+    return imaplib.IMAP4_SSL(server, ssl_context=ssl.create_default_context())
+
+
 def _test_imap_connection(server, username, password):
     """Test the IMAP connection with the given credentials."""
     logger.info(f"Testing IMAP connection to {server} for user {username}")
     try:
-        mail = imaplib.IMAP4_SSL(server)
+        mail = open_connection(server)
         mail.login(username, password)
         send_client_id(mail)
         mail.logout()
@@ -70,7 +80,7 @@ def get_folders(server, username, password):
     """Fetch a list of IMAP folders from the mail server."""
     logger.info(f"Fetching IMAP folders from {server} for user {username}")
     try:
-        mail = imaplib.IMAP4_SSL(server)
+        mail = open_connection(server)
         mail.login(username, password)
         send_client_id(mail)
         status, folders = mail.list()

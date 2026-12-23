@@ -1,10 +1,12 @@
 import uuid
 from unittest.mock import patch
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from app.crud.settings import create_or_update_settings
+from app.core.config import Settings as EnvSettings
+from app.crud.settings import create_or_update_settings, get_settings
 from app.schemas.settings import SettingsCreate
 
 
@@ -274,3 +276,91 @@ def test_master_feed_setting_is_locked_by_environment(client: TestClient):
         assert saved["master_feed_enabled"] is False
         assert "master_feed_enabled" in saved["locked_fields"]
         assert client.get("/feeds/all").status_code == 404
+
+
+def _imap_settings(server: str, **extra):
+    return {"imap_server": server, "imap_username": "test@example.com", **extra}
+
+
+@pytest.mark.parametrize("password", [{}, {"imap_password": ""}])
+def test_changing_the_mail_server_needs_the_password(
+    client: TestClient, db_session: Session, password
+):
+    """Otherwise the stored password could be sent to a server of one's choice."""
+    client.post(
+        "/imap/settings", json=_imap_settings("imap.example.com", imap_password="old")
+    )
+
+    response = client.post(
+        "/imap/settings",
+        json=_imap_settings("evil.example.com", search_folder="Other", **password),
+    )
+
+    assert response.status_code == 400
+    assert "password" in response.json()["detail"]
+    settings = get_settings(db_session, with_password=True)
+    assert settings.imap_server == "imap.example.com"
+    assert settings.imap_password == "old"
+    assert settings.search_folder == "INBOX"
+
+
+def test_changing_the_mail_server_with_its_password(
+    client: TestClient, db_session: Session
+):
+    """Both are replaced together."""
+    client.post(
+        "/imap/settings", json=_imap_settings("imap.example.com", imap_password="old")
+    )
+
+    response = client.post(
+        "/imap/settings", json=_imap_settings("imap.other.com", imap_password="new")
+    )
+
+    assert response.status_code == 200
+    settings = get_settings(db_session, with_password=True)
+    assert (settings.imap_server, settings.imap_password) == ("imap.other.com", "new")
+
+
+def test_other_settings_keep_the_stored_password(
+    client: TestClient, db_session: Session
+):
+    """The password is only asked for when the server changes."""
+    # Nothing is stored yet, so the server alone is accepted.
+    response = client.post("/imap/settings", json=_imap_settings("imap.example.com"))
+    assert response.status_code == 200
+    client.post(
+        "/imap/settings", json=_imap_settings("imap.example.com", imap_password="old")
+    )
+
+    response = client.post(
+        "/imap/settings", json=_imap_settings("imap.example.com", mark_as_read=True)
+    )
+
+    assert response.status_code == 200
+    settings = get_settings(db_session, with_password=True)
+    assert settings.mark_as_read
+    assert settings.imap_password == "old"
+
+
+@pytest.mark.parametrize(
+    ("env", "status_code"),
+    [
+        ({"imap_password": "env"}, 400),
+        ({"imap_password": "env", "imap_server": "imap.example.com"}, 200),
+    ],
+)
+def test_changing_the_mail_server_with_a_password_from_the_environment(
+    client: TestClient, db_session: Session, env, status_code
+):
+    """Nobody can retype that password, so the server must not move without it."""
+    client.post("/imap/settings", json=_imap_settings("imap.example.com"))
+
+    with patch("app.crud.settings.env_settings", EnvSettings(_env_file=None, **env)):
+        response = client.post(
+            "/imap/settings",
+            json=_imap_settings("evil.example.com", imap_password="mine"),
+        )
+        assert response.status_code == status_code
+        if status_code == 400:
+            assert "LETTERFEED_IMAP_SERVER" in response.json()["detail"]
+        assert get_settings(db_session).imap_server == "imap.example.com"

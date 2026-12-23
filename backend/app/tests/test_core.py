@@ -1,4 +1,5 @@
 import imaplib
+import ssl
 from datetime import datetime
 from unittest.mock import ANY, MagicMock, patch
 
@@ -36,6 +37,43 @@ def test_test_imap_connection_failure(mock_imap):
     success, message = _test_imap_connection("imap.test.com", "user", "pass")
     assert not success
     assert message == "Auth failed"
+
+
+@patch("app.core.imap.imaplib.IMAP4_SSL")
+def test_every_imap_connection_verifies_the_certificate(mock_imap, db_session: Session):
+    """Without a context, imaplib checks neither certificate nor host name."""
+    mock_imap.return_value.list.return_value = ("OK", [])
+    mock_imap.return_value.select.return_value = ("OK", [b"0"])
+    mock_imap.return_value.uid.return_value = ("OK", [b""])
+    create_or_update_settings(
+        db_session,
+        SettingsCreate(
+            imap_server="imap.test.com",
+            imap_username="user",
+            imap_password="pass",
+            auto_add_new_senders=True,
+        ),
+    )
+
+    _test_imap_connection("imap.test.com", "user", "pass")
+    get_folders("imap.test.com", "user", "pass")
+    process_emails(db_session)
+
+    assert mock_imap.call_count == 3
+    for call in mock_imap.call_args_list:
+        assert call.args == ("imap.test.com",)
+        context = call.kwargs["ssl_context"]
+        assert context.verify_mode == ssl.CERT_REQUIRED
+        assert context.check_hostname
+
+
+@patch("app.core.imap.imaplib.IMAP4_SSL")
+def test_test_imap_connection_reports_a_refused_certificate(mock_imap):
+    """The reason reaches the user, who can then fix the server or its name."""
+    mock_imap.side_effect = ssl.SSLCertVerificationError("Hostname mismatch")
+    success, message = _test_imap_connection("imap.test.com", "user", "pass")
+    assert not success
+    assert "Hostname mismatch" in message
 
 
 @patch("app.core.imap.imaplib.IMAP4_SSL")

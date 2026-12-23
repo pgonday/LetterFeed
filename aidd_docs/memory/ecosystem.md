@@ -20,4 +20,4 @@ flowchart LR
 
 ## Services
 
-- IMAP mailbox: SSL only, with a username and password. An unreachable server is logged, the folder is skipped, and the next scheduled run tries again.
+- IMAP mailbox: SSL only, with a username and password. The server's certificate is verified, with no way to turn that off; `SSL_CERT_FILE` points to a private authority. An unreachable server is logged, the folder is skipped, and the next scheduled run tries again.

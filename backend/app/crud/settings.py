@@ -90,8 +90,32 @@ def get_settings(db: Session, with_password: bool = False) -> SettingsSchema:
     return settings_schema
 
 
+def _check_server_change(
+    db_settings: SettingsModel, settings: SettingsCreate, locked_fields: list[str]
+) -> None:
+    """Refuse to send a password to another server than the one it was typed for.
+
+    Without credentials the settings are open to any visitor, who could otherwise
+    point them to their own server and receive the stored password.
+    """
+    if "imap_server" in locked_fields or settings.imap_server == (
+        db_settings.imap_server or ""
+    ):
+        return
+    if "imap_password" in locked_fields:
+        raise ValueError(
+            "The IMAP password is set by an environment variable: "
+            "set LETTERFEED_IMAP_SERVER there too to change the server."
+        )
+    if db_settings.imap_password and not settings.imap_password:
+        raise ValueError("Enter the IMAP password again to change the server.")
+
+
 def create_or_update_settings(db: Session, settings: SettingsCreate):
-    """Create or update application settings."""
+    """Create or update application settings.
+
+    Raises ValueError when the change would send the password to another server.
+    """
     logger.info("Creating or updating settings")
     db_settings = db.query(SettingsModel).first()
     if not db_settings:
@@ -104,6 +128,7 @@ def create_or_update_settings(db: Session, settings: SettingsCreate):
     # Do not update fields that are set by environment variables
     locked_fields = list(env_settings.model_dump(exclude_unset=True).keys())
     logger.debug(f"Fields locked by environment variables: {locked_fields}")
+    _check_server_change(db_settings, settings, locked_fields)
 
     for key, value in update_data.items():
         if key in locked_fields:

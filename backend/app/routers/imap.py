@@ -29,7 +29,10 @@ def read_settings(db: Session = Depends(get_db)):
 def update_settings(settings: SettingsCreate, db: Session = Depends(get_db)):
     """Update IMAP settings."""
     logger.info("Request to update IMAP settings")
-    return create_or_update_settings(db=db, settings=settings)
+    try:
+        return create_or_update_settings(db=db, settings=settings)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @router.post("/imap/test")

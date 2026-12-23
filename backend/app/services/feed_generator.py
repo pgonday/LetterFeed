@@ -1,3 +1,4 @@
+import re
 from typing import List
 
 from dateutil import tz
@@ -9,6 +10,14 @@ from app.crud.entries import get_all_entries, get_entries_by_newsletter
 from app.crud.newsletters import get_newsletter_by_identifier
 from app.models.entries import Entry
 
+# Everything outside the Char production of XML 1.0, which lxml refuses.
+_XML_FORBIDDEN = re.compile(r"[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+
+
+def _xml_text(text: str | None, default: str = "") -> str:
+    """Remove the characters XML forbids, using default when nothing is left."""
+    return _XML_FORBIDDEN.sub("", text or "") or default
+
 
 def _create_feed_generator(
     feed_id: str, title: str, feed_url: str, description: str
@@ -19,12 +28,12 @@ def _create_feed_generator(
 
     fg = FeedGenerator()
     fg.id(feed_id)
-    fg.title(title)
+    fg.title(_xml_text(title, "(unnamed)"))
     fg.logo(logo_url)
     fg.icon(icon_url)
     fg.link(href=feed_url, rel="self")
     fg.link(href=f"{settings.app_base_url}/", rel="alternate")
-    fg.description(description)
+    fg.description(_xml_text(description))
     return fg
 
 
@@ -35,12 +44,10 @@ def _add_entries_to_feed(
     for entry in entries:
         fe = fg.add_entry()
         fe.id(f"urn:letterfeed:entry:{entry.id}")
-        fe.title(
-            f"[{entry.newsletter.name}] {entry.subject}"
-            if is_master_feed
-            else entry.subject
-        )
-        fe.content(entry.body, type="html")
+        subject = _xml_text(entry.subject, "(no subject)")
+        name = _xml_text(entry.newsletter.name, "(unnamed)")
+        fe.title(f"[{name}] {subject}" if is_master_feed else subject)
+        fe.content(_xml_text(entry.body), type="html")
 
         if entry.received_at.tzinfo is None:
             timezone_aware_received_at = entry.received_at.replace(tzinfo=tz.tzutc())
