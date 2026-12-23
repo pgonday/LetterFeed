@@ -31,12 +31,19 @@ def create_initial_settings(db: Session):
             )
         if "auth_password" in env_data_for_db:
             del env_data_for_db["auth_password"]
+        # Read from the environment each time: no copy to leak with the database.
+        env_data_for_db.pop("imap_password", None)
 
         db_settings = SettingsModel(**env_data_for_db)
         db.add(db_settings)
         db.commit()
         db.refresh(db_settings)
         logger.info("Default settings created from environment variables.")
+    elif env_settings.imap_password and db_settings.imap_password:
+        # Earlier versions stored a copy.
+        db_settings.imap_password = None
+        db.commit()
+        logger.info("Removed the stored IMAP password, set by the environment.")
 
 
 def get_settings(db: Session, with_password: bool = False) -> SettingsSchema:
@@ -111,10 +118,16 @@ def _check_server_change(
         raise ValueError("Enter the IMAP password again to change the server.")
 
 
+def _has_partial_credentials(db_settings: SettingsModel) -> bool:
+    """Tell whether half the credentials are missing, which leaves access open."""
+    return bool(db_settings.auth_username) != bool(db_settings.auth_password_hash)
+
+
 def create_or_update_settings(db: Session, settings: SettingsCreate):
     """Create or update application settings.
 
-    Raises ValueError when the change would send the password to another server.
+    Raises ValueError when the change would send the password to another server,
+    or keep only one of the login username and password.
     """
     logger.info("Creating or updating settings")
     db_settings = db.query(SettingsModel).first()
@@ -130,6 +143,7 @@ def create_or_update_settings(db: Session, settings: SettingsCreate):
     logger.debug(f"Fields locked by environment variables: {locked_fields}")
     _check_server_change(db_settings, settings, locked_fields)
 
+    was_partial = _has_partial_credentials(db_settings)
     for key, value in update_data.items():
         if key in locked_fields:
             continue
@@ -144,6 +158,10 @@ def create_or_update_settings(db: Session, settings: SettingsCreate):
                 setattr(db_settings, key, value)
         elif hasattr(db_settings, key):
             setattr(db_settings, key, value)
+
+    if _has_partial_credentials(db_settings) and not was_partial:
+        db.rollback()
+        raise ValueError("Set both the login username and password, or neither.")
 
     db.commit()
     db.refresh(db_settings)

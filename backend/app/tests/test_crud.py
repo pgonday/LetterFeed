@@ -4,13 +4,19 @@ from unittest.mock import patch
 
 from sqlalchemy.orm import Session
 
+from app.core.config import Settings as EnvSettings
 from app.crud.entries import create_entry, get_all_entries, get_entries_by_newsletter
 from app.crud.newsletters import (
     create_newsletter,
     get_newsletter_by_identifier,
     get_newsletters,
 )
-from app.crud.settings import create_or_update_settings, get_settings
+from app.crud.settings import (
+    create_initial_settings,
+    create_or_update_settings,
+    get_settings,
+)
+from app.models.settings import Settings as SettingsModel
 from app.schemas.entries import EntryCreate
 from app.schemas.newsletters import NewsletterCreate
 from app.schemas.settings import SettingsCreate
@@ -418,3 +424,41 @@ def test_get_newsletters_is_not_capped(db_session: Session):
             NewsletterCreate(name=f"N{i}", sender_emails=[f"n{i}@test.com"]),
         )
     assert len(get_newsletters(db_session)) == 101
+
+
+def _stored_password(db_session: Session):
+    return db_session.query(SettingsModel).one().imap_password
+
+
+def test_the_password_of_the_environment_is_not_stored(db_session: Session):
+    """A stolen database must not hold a secret kept out of it on purpose."""
+    env = EnvSettings(_env_file=None, imap_server="a.com", imap_password="hunter2")
+    with patch("app.crud.settings.env_settings", env):
+        create_initial_settings(db_session)
+
+        assert _stored_password(db_session) is None
+        assert db_session.query(SettingsModel).one().imap_server == "a.com"
+        settings = get_settings(db_session, with_password=True)
+        assert settings.imap_password == "hunter2"
+
+
+def test_a_copy_of_the_environment_password_is_removed(db_session: Session):
+    """Earlier versions stored one; a password typed in the UI is kept."""
+    create_or_update_settings(
+        db_session,
+        SettingsCreate(
+            imap_server="a.com",
+            imap_username="u",
+            imap_password="old",
+            mark_as_read=True,
+        ),
+    )
+
+    create_initial_settings(db_session)
+    assert _stored_password(db_session) == "old"
+
+    env = EnvSettings(_env_file=None, imap_password="hunter2")
+    with patch("app.crud.settings.env_settings", env):
+        create_initial_settings(db_session)
+    assert _stored_password(db_session) is None
+    assert db_session.query(SettingsModel).one().mark_as_read

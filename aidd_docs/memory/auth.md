@@ -2,8 +2,10 @@
 
 ## Authentication
 
-- One shared account, set by environment variables or in the UI. Without credentials, the application is open.
+- One shared account, set by environment variables, or through the settings API: the UI has no field for it. Without credentials, the application is open.
+- With only a username or only a password, the backend refuses to start, and the settings API answers 400.
 - `backend/app/core/auth.py` issues a JWT, which needs `LETTERFEED_SECRET_KEY`; without it, login fails.
+- Five failed logins in 15 minutes block a client, see `backend/app/core/login_limit.py`. A client is the last address of `X-Forwarded-For`: without a reverse proxy in front of the frontend, it can be forged and the limit bypassed.
 
 ## Authorization
 

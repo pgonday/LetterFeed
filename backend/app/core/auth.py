@@ -2,9 +2,9 @@ import secrets
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 
+import jwt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
-from jose import JWTError, jwt
 from sqlalchemy.orm import Session
 
 from app.core.config import settings as env_settings
@@ -99,12 +99,12 @@ def protected_route(
         if username is None:
             raise credentials_exception
         token_data = TokenData(username=username)
-    except JWTError:
+    except jwt.InvalidTokenError:
         raise credentials_exception
 
     # Check if the username from the token matches the configured username
     correct_username = secrets.compare_digest(
-        token_data.username, auth_creds["username"]
+        token_data.username.encode(), auth_creds["username"].encode()
     )
     if not correct_username:
         raise credentials_exception
