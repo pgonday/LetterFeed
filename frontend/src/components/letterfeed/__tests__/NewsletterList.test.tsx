@@ -94,4 +94,19 @@ describe("NewsletterList", () => {
     fireEvent.click(copy)
     await waitFor(() => expect(toast.error).toHaveBeenCalled())
   })
+
+  it("searches names and senders, ignoring case and accents", () => {
+    renderList()
+    const search = (value: string) =>
+      fireEvent.change(screen.getByRole("searchbox"), { target: { value } })
+
+    search("ecolo")
+    expect(names()).toEqual(["Écologie"])
+    search(" FRUIT.com ")
+    expect(names()).toEqual(["apple"])
+    search("2026")
+    expect(screen.getByText("No newsletter matches your search.")).toBeInTheDocument()
+    search("")
+    expect(names()).toHaveLength(4)
+  })
 })

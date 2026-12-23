@@ -2,8 +2,12 @@
 
 import { useMemo, useState } from "react"
 import {
+  columnFilteringFeature,
+  constructFilterFn,
   createColumnHelper,
+  createFilteredRowModel,
   createSortedRowModel,
+  globalFilteringFeature,
   rowSortingFeature,
   sortFn_basic,
   tableFeatures,
@@ -14,6 +18,7 @@ import { ArrowDown, ArrowUp, ArrowUpDown, Edit, ExternalLink } from "lucide-reac
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
 import {
   Table,
   TableBody,
@@ -30,7 +35,24 @@ interface NewsletterListProps {
   onEditNewsletter: (newsletter: Newsletter) => void
 }
 
+const normalize = (value: unknown) =>
+  String(value ?? "")
+    .trim()
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLowerCase()
+
+// Ignores case and accents, unlike the built-in includesString.
+const includesText = constructFilterFn({
+  filter: (dataValue: string, filterValue: string) => dataValue.includes(filterValue),
+  resolveDataValue: normalize,
+  resolveFilterValue: normalize,
+})
+
 const features = tableFeatures({
+  columnFilteringFeature,
+  globalFilteringFeature,
+  filteredRowModel: createFilteredRowModel(),
   rowSortingFeature,
   sortedRowModel: createSortedRowModel(),
   sortFns: { basic: sortFn_basic },
@@ -77,6 +99,7 @@ const createColumns = (onEdit: (newsletter: Newsletter) => void) =>
     columnHelper.accessor("entries_count", {
       id: "entries",
       header: "Entries",
+      enableGlobalFilter: false,
       sortFn: "basic",
       sortDescFirst: true,
     }),
@@ -84,6 +107,7 @@ const createColumns = (onEdit: (newsletter: Newsletter) => void) =>
     columnHelper.accessor((newsletter) => newsletter.last_received_at ?? undefined, {
       id: "last_received",
       header: "Last received",
+      enableGlobalFilter: false,
       sortFn: "basic",
       sortDescFirst: true,
       sortUndefined: "last",
@@ -127,6 +151,7 @@ const createColumns = (onEdit: (newsletter: Newsletter) => void) =>
 
 export function NewsletterList({ newsletters, onEditNewsletter }: NewsletterListProps) {
   const [sorting, setSorting] = useState<SortingState>([{ id: "name", desc: false }])
+  const [search, setSearch] = useState("")
   const columns = useMemo(() => createColumns(onEditNewsletter), [onEditNewsletter])
 
   const table = useTable({
@@ -136,56 +161,76 @@ export function NewsletterList({ newsletters, onEditNewsletter }: NewsletterList
     getRowId: (newsletter) => newsletter.id,
     enableSortingRemoval: false,
     onSortingChange: setSorting,
-    state: { sorting },
+    globalFilterFn: includesText,
+    onGlobalFilterChange: setSearch,
+    state: { sorting, globalFilter: search },
   })
+  const rows = table.getRowModel().rows
 
   return (
-    <div className="rounded-md border">
-      <Table>
-        <TableHeader>
-          {table.getHeaderGroups().map((headerGroup) => (
-            <TableRow key={headerGroup.id}>
-              {headerGroup.headers.map((header) => {
-                const { column } = header
-                const sorted = column.getIsSorted()
-                const SortIcon = sorted ? SORT_ICONS[sorted] : ArrowUpDown
-                return (
-                  <TableHead
-                    key={header.id}
-                    className={COLUMN_CLASSES[column.id]}
-                    aria-sort={sorted ? ARIA_SORT[sorted] : undefined}
-                  >
-                    {column.getCanSort() ? (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="-ml-2.5"
-                        onClick={column.getToggleSortingHandler()}
-                      >
+    <div className="flex flex-col gap-4">
+      <Input
+        type="search"
+        value={search}
+        onChange={(event) => table.setGlobalFilter(event.target.value)}
+        placeholder="Search by name or sender"
+        aria-label="Search newsletters"
+        className="max-w-sm"
+      />
+      <div className="rounded-md border">
+        <Table>
+          <TableHeader>
+            {table.getHeaderGroups().map((headerGroup) => (
+              <TableRow key={headerGroup.id}>
+                {headerGroup.headers.map((header) => {
+                  const { column } = header
+                  const sorted = column.getIsSorted()
+                  const SortIcon = sorted ? SORT_ICONS[sorted] : ArrowUpDown
+                  return (
+                    <TableHead
+                      key={header.id}
+                      className={COLUMN_CLASSES[column.id]}
+                      aria-sort={sorted ? ARIA_SORT[sorted] : undefined}
+                    >
+                      {column.getCanSort() ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="-ml-2.5"
+                          onClick={column.getToggleSortingHandler()}
+                        >
+                          <table.FlexRender header={header} />
+                          <SortIcon />
+                        </Button>
+                      ) : (
                         <table.FlexRender header={header} />
-                        <SortIcon />
-                      </Button>
-                    ) : (
-                      <table.FlexRender header={header} />
-                    )}
-                  </TableHead>
-                )
-              })}
-            </TableRow>
-          ))}
-        </TableHeader>
-        <TableBody>
-          {table.getRowModel().rows.map((row) => (
-            <TableRow key={row.id}>
-              {row.getAllCells().map((cell) => (
-                <TableCell key={cell.id} className={COLUMN_CLASSES[cell.column.id]}>
-                  <table.FlexRender cell={cell} />
+                      )}
+                    </TableHead>
+                  )
+                })}
+              </TableRow>
+            ))}
+          </TableHeader>
+          <TableBody>
+            {rows.length === 0 && (
+              <TableRow>
+                <TableCell colSpan={columns.length} className="h-24 text-center">
+                  No newsletter matches your search.
                 </TableCell>
-              ))}
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
+              </TableRow>
+            )}
+            {rows.map((row) => (
+              <TableRow key={row.id}>
+                {row.getAllCells().map((cell) => (
+                  <TableCell key={cell.id} className={COLUMN_CLASSES[cell.column.id]}>
+                    <table.FlexRender cell={cell} />
+                  </TableCell>
+                ))}
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </div>
     </div>
   )
 }
